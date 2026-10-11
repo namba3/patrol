@@ -15,6 +15,7 @@
 - Treat `docs/` as the primary project documentation. Start with `docs/README.md` and update the relevant detailed page when behavior or architecture changes.
 - Keep the root `README.md` as a short overview and quick-start page that links to `docs/`.
 - Describe current code behavior accurately. Label unverified runtime behavior and future ideas clearly; do not present them as confirmed functionality.
+- When changing `ui/`, consult [docs/testing/dioxus-ui-testing.md](docs/testing/dioxus-ui-testing.md) and update the relevant scenario or readiness entry when behavior or testability changes. The current UI test plan is guidance; it does not mean component tests or `dioxus-test` are already installed.
 
 ## Changes
 
