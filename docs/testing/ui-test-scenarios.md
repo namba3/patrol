@@ -30,5 +30,8 @@
 | UI-022 | summary境界 | status各状態のfixture | 画面を描画 | failedとnot_checkedが要対応数に含まれ、合計が一致 | Unit + Render | P1 | Ready | summary計算のテスト可能性 |
 | UI-023 | ダークテーマ | 現行dark CSS | desktop/mobileで表示 | contrastやoverflowの重大な崩れを確認 | Visual | P3 | Minor Changes | screenshot環境と基準画像 |
 | UI-024 | API表示とUI callbackの分離 | history/status fixtureを個別に制御 | 複数の成功/失敗順で更新 | 古い非同期応答が現在のdialog/選択を誤更新しない | Integration + Component | P2 | Refactoring Required | request generation/cancellation仕様の確認 |
+| UI-025 | ブラウザー通知と更新行強調 | WebSocket fixtureがchanged/poll_failedを送り、通知許可状態とタブ表示状態を制御 | 背面タブで通知許可を有効にし、changedを受信。前面では同じchangedを受信 | 背面ではchanged/poll_failedだけ通知し、前面では通知一覧と対応行だけを4秒強調。拒否/非対応時も画面内通知が使え、reduced-motionでは点滅しない | Web E2E + Visual | P1 | Refactoring Required | Notification APIの許可制御、WebSocket fixture、reduced-motion設定 |
 
 優先実装順はUI-013、UI-018、UI-004〜006、UI-022の純関数テスト、次にUI-001/003/014〜016のfixture付き操作です。`dioxus-test`適合を確認できるまではComponentテストの想定APIを固定せず、該当シナリオはPlaywrightか通常のRust関数テストで実装します。テーマや画面寸法は現在のCSS定義からケースを挙げた段階で、実際のレイアウト結果を検証済みとは扱いません。
+
+UI-025はブラウザーAPIとWebSocketの状態を制御するWeb E2Eとして追加しました。現時点ではfixture/E2E基盤がないため未実行です。

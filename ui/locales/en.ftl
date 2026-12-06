@@ -110,6 +110,24 @@ notification-latest_count = { $count ->
 
 notification-clear = Clear
 
+notification-browser-enable = Enable browser notifications
+
+notification-browser-disable = Disable browser notifications
+
+notification-browser-enabled = Browser notifications are enabled (shown while this tab is in the background).
+
+notification-browser-disabled = Browser notifications are disabled.
+
+notification-browser-denied = Browser notifications are blocked. Allow them in this site's settings.
+
+notification-browser-unsupported = Notifications are not available in this browser.
+
+notification-browser-title = Patrol
+
+notification-browser-body = { $id } — { $event }
+
+notification-browser-error = Browser notification issue: { $error }
+
 notification-filter-target = Target
 
 notification-filter-all_targets = All targets

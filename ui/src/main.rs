@@ -9,13 +9,15 @@ use gloo_net::{
 };
 use gloo_timers::future::TimeoutFuture;
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::HashMap, future::Future, pin::Pin};
 use unic_langid::LanguageIdentifier;
 
 const STATUS_VIEW_STORAGE_KEY: &str = "patrol.status-view.v1";
 const LANGUAGE_STORAGE_KEY: &str = "patrol.language.v1";
+const BROWSER_NOTIFICATIONS_STORAGE_KEY: &str = "patrol.browser-notifications.v1";
 const HISTORY_PAGE_SIZE: usize = 50;
 const EVENT_LIMIT: usize = 20;
+const ROW_HIGHLIGHT_MS: u32 = 4_000;
 const MAIN_CSS: Asset = asset!("/assets/main.css");
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -261,6 +263,12 @@ fn app() -> Element {
     let mut events = use_signal(Vec::<DocUpdateInfo>::new);
     let mut locale = use_signal(load_locale);
     let mut status_view = use_signal(load_status_view);
+    let mut highlighted_targets = use_signal(HashMap::<String, u64>::new);
+    let mut highlight_generation = use_signal(|| 0u64);
+    let mut browser_notifications_enabled =
+        use_signal(|| load_browser_notifications_enabled() && browser_notification_permission() == "granted");
+    let mut browser_notification_permission = use_signal(browser_notification_permission);
+    let mut browser_notification_error = use_signal(|| None::<String>);
     let mut event_id = use_signal(String::new);
     let mut event_type = use_signal(String::new);
     let mut history_id = use_signal(|| None::<String>);
@@ -319,6 +327,33 @@ fn app() -> Element {
                     match message {
                         Ok(Message::Text(message)) => {
                             if let Ok(event) = serde_json::from_str::<DocUpdateInfo>(&message) {
+                                if event.event == "changed" {
+                                    let generation = highlight_generation.with_mut(|value| {
+                                        *value = value.wrapping_add(1);
+                                        *value
+                                    });
+                                    let target_id = event.id.clone();
+                                    highlighted_targets.with_mut(|targets| {
+                                        targets.insert(target_id.clone(), generation);
+                                    });
+                                    spawn(async move {
+                                        TimeoutFuture::new(ROW_HIGHLIGHT_MS).await;
+                                        highlighted_targets.with_mut(|targets| {
+                                            if targets.get(&target_id) == Some(&generation) {
+                                                targets.remove(&target_id);
+                                            }
+                                        });
+                                    });
+                                }
+                                if browser_notifications_enabled()
+                                    && matches!(event.event.as_str(), "changed" | "poll_failed")
+                                    && is_document_hidden()
+                                {
+                                    match show_browser_notification(&event, &locale()) {
+                                        Ok(()) => browser_notification_error.set(None),
+                                        Err(error) => browser_notification_error.set(Some(error)),
+                                    }
+                                }
                                 events.with_mut(|items| {
                                     items.insert(0, event);
                                     items.truncate(EVENT_LIMIT);
@@ -544,6 +579,7 @@ fn app() -> Element {
                                         for status in visible {
                                             StatusRow {
                                                 key: "{status.id}",
+                                                is_highlighted: highlighted_targets().contains_key(&status.id),
                                                 status: status,
                                                 locale: current_locale.clone(),
                                                 on_history: move |id: String| {
@@ -569,14 +605,59 @@ fn app() -> Element {
                                 h2 { "{tr(&current_locale, \"notification-title\")}" }
                                 p { "{tr_count(&current_locale, \"notification-latest_count\", EVENT_LIMIT, &[])}" }
                             }
-                            button {
-                                class: "quiet",
-                                disabled: current_events.is_empty(),
-                                onclick: move |_| events.set(Vec::new()),
-                                "{tr(&current_locale, \"notification-clear\")}"
+                            div { class: "notification-controls",
+                                button {
+                                    class: "quiet",
+                                    disabled: browser_notification_permission() == "unsupported"
+                                        || browser_notification_permission() == "denied",
+                                    onclick: move |_| {
+                                        if browser_notifications_enabled() {
+                                            browser_notifications_enabled.set(false);
+                                            browser_notification_error
+                                                .set(save_browser_notifications_enabled(false).err());
+                                        } else {
+                                            browser_notification_error.set(None);
+                                            match begin_notification_permission_request() {
+                                                Ok(request) => {
+                                                    spawn(async move {
+                                                        match request.await {
+                                                            Ok(permission) => {
+                                                                browser_notification_permission.set(permission.clone());
+                                                                let enabled = permission == "granted";
+                                                                browser_notifications_enabled.set(enabled);
+                                                                browser_notification_error.set(
+                                                                    save_browser_notifications_enabled(enabled).err(),
+                                                                );
+                                                            }
+                                                            Err(error) => browser_notification_error.set(Some(error)),
+                                                        }
+                                                    });
+                                                }
+                                                Err(error) => browser_notification_error.set(Some(error)),
+                                            }
+                                        }
+                                    },
+                                    if browser_notifications_enabled() {
+                                        "{tr(&current_locale, \"notification-browser-disable\")}"
+                                    } else {
+                                        "{tr(&current_locale, \"notification-browser-enable\")}"
+                                    }
+                                }
+                                button {
+                                    class: "quiet",
+                                    disabled: current_events.is_empty(),
+                                    onclick: move |_| events.set(Vec::new()),
+                                    "{tr(&current_locale, \"notification-clear\")}"
+                                }
                             }
                         }
                         div { class: "card-body",
+                            p { class: "notification-status",
+                                "{browser_notification_status(&current_locale, &browser_notification_permission(), browser_notifications_enabled())}"
+                            }
+                            if let Some(error) = browser_notification_error() {
+                                p { class: "notification-error", "{tr_args(&current_locale, \"notification-browser-error\", &[(\"error\", error)])}" }
+                            }
                             div { class: "side-filters", style: "margin-bottom: 14px",
                                 label { "{tr(&current_locale, \"notification-filter-target\")}"
                                     select {
@@ -670,7 +751,12 @@ fn app() -> Element {
 }
 
 #[component]
-fn StatusRow(status: DocStatus, locale: String, on_history: EventHandler<String>) -> Element {
+fn StatusRow(
+    status: DocStatus,
+    locale: String,
+    is_highlighted: bool,
+    on_history: EventHandler<String>,
+) -> Element {
     let status_class = format!("pill {}", status.status);
     let status_label = match status.status.as_str() {
         "ok" => tr(&locale, "status-ok"),
@@ -687,8 +773,13 @@ fn StatusRow(status: DocStatus, locale: String, on_history: EventHandler<String>
     } else {
         None
     };
+    let row_class = if is_highlighted {
+        "target-row target-row-updated"
+    } else {
+        "target-row"
+    };
     rsx! {
-        tr {
+        tr { class: row_class,
             td {
                 strong { class: "target-id", "{status.id}" }
                 if let Some(href) = href {
@@ -1106,6 +1197,147 @@ fn save_status_view(value: &str) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = value;
+}
+
+fn browser_notification_permission() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::JsValue;
+        use web_sys::{Notification, NotificationPermission};
+
+        let supported = web_sys::window().is_some_and(|window| {
+            js_sys::Reflect::has(window.as_ref(), &JsValue::from_str("Notification"))
+                .unwrap_or(false)
+        });
+        if !supported {
+            return "unsupported".into();
+        }
+        return match Notification::permission() {
+            NotificationPermission::Granted => "granted",
+            NotificationPermission::Denied => "denied",
+            NotificationPermission::Default => "default",
+            _ => "default",
+        }
+        .into();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    "unsupported".into()
+}
+
+fn load_browser_notifications_enabled() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|window| window.local_storage().ok().flatten())
+        .and_then(|storage| {
+            storage
+                .get_item(BROWSER_NOTIFICATIONS_STORAGE_KEY)
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|value| value == "true");
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+fn save_browser_notifications_enabled(enabled: bool) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = web_sys::window()
+            .and_then(|window| window.local_storage().ok().flatten())
+            .ok_or_else(|| "Browser storage is unavailable".to_owned())?;
+        storage
+            .set_item(
+                BROWSER_NOTIFICATIONS_STORAGE_KEY,
+                if enabled { "true" } else { "false" },
+            )
+            .map_err(|error| format!("Could not save notification preference: {error:?}"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
+fn begin_notification_permission_request(
+) -> Result<Pin<Box<dyn Future<Output = Result<String, String>>>>, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use web_sys::Notification;
+
+        if browser_notification_permission() == "granted" {
+            return Ok(Box::pin(async { Ok("granted".into()) }));
+        }
+        let promise = Notification::request_permission()
+            .map_err(|error| format!("Could not request notification permission: {error:?}"))?;
+        return Ok(Box::pin(async move {
+            wasm_bindgen_futures::JsFuture::from(promise)
+                .await
+                .map_err(|error| format!("Could not read notification permission: {error:?}"))?
+                .as_string()
+                .ok_or_else(|| "Browser returned an invalid notification permission".into())
+        }));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    Ok(Box::pin(async { Ok("unsupported".into()) }))
+}
+
+fn browser_notification_status(locale: &str, permission: &str, enabled: bool) -> String {
+    let key = if enabled {
+        "notification-browser-enabled"
+    } else {
+        match permission {
+            "denied" => "notification-browser-denied",
+            "unsupported" => "notification-browser-unsupported",
+            _ => "notification-browser-disabled",
+        }
+    };
+    tr(locale, key)
+}
+
+fn is_document_hidden() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden());
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+fn show_browser_notification(event: &DocUpdateInfo, locale: &str) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use web_sys::{Notification, NotificationOptions};
+
+        if browser_notification_permission() != "granted" {
+            return Err("Browser notification permission is not granted".into());
+        }
+        if !is_document_hidden() {
+            return Ok(());
+        }
+        let event_label = match event.event.as_str() {
+            "poll_failed" => tr(locale, "notification-event-poll_failed"),
+            _ => tr(locale, "notification-event-changed"),
+        };
+        let title = tr(locale, "notification-browser-title");
+        let body = tr_args(
+            locale,
+            "notification-browser-body",
+            &[("event", event_label), ("id", event.id.clone())],
+        );
+        let options = NotificationOptions::new();
+        options.set_body(&body);
+        options.set_tag(&format!(
+            "patrol-{}-{}-{}",
+            event.id, event.event, event.timestamp
+        ));
+        Notification::new_with_options(&title, &options)
+            .map(|_| ())
+            .map_err(|error| format!("Could not show browser notification: {error:?}"))?;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (event, locale);
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]

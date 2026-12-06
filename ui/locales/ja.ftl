@@ -104,6 +104,24 @@ notification-latest_count = { $count ->
 
 notification-clear = 消去
 
+notification-browser-enable = ブラウザー通知を有効化
+
+notification-browser-disable = ブラウザー通知を無効化
+
+notification-browser-enabled = ブラウザー通知は有効です（タブが背面のときに通知します）。
+
+notification-browser-disabled = ブラウザー通知は無効です。
+
+notification-browser-denied = ブラウザー通知がブロックされています。サイトの設定から許可してください。
+
+notification-browser-unsupported = このブラウザーでは通知を利用できません。
+
+notification-browser-title = Patrol
+
+notification-browser-body = { $id } — { $event }
+
+notification-browser-error = ブラウザー通知で問題が発生しました: { $error }
+
 notification-filter-target = 対象
 
 notification-filter-all_targets = すべての対象
